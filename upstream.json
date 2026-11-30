@@ -1,10 +1,10 @@
 {
-  "version": "0.3.28",
+  "version": "0.3.29",
   "files": {
-    "index.mjs": "22e5099232e9a6e95287a071cbcf14260e840cfd38472e8003183501675b1699",
+    "index.mjs": "f9a057222751bd96ab2b154d36efdca9a9aa31a603ce408037890f7ed2477625",
     "opencode.mjs": "e44994599c1f6fdbc0e2898fb017195acc6630db0d4d2023ab15e8227b95563c",
     "opencode2.mjs": "e2cd50b76efa234e5176523ad191d222ad92ef98acbf7f7add7261f5d4794459",
-    "package.json": "bcf9c65694b1df5c9ee51f1fb61db821bf9dd0311283816ef8f7aa689110b008"
+    "package.json": "637757c278b8b07b34c385b002a6138de48cbff29671c1dc788f81d77cb99527"
   },
-  "syncedAt": "2026-11-28T19:51:58.087Z"
+  "syncedAt": "2026-11-30T01:51:10.448Z"
 }
