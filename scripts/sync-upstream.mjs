@@ -112,11 +112,11 @@ if (stop < 0) fail("methods getter: tail not found in upstream index.mjs")
 index = index.slice(0, index.indexOf(methodsStart)) + `${hooks.trimEnd()}\n` + index.slice(stop + "      },\n".length)
 
 // what the tests reach the parser through
-const internals = "  checkIdeCredential, renewFromIde, openSqlite,\n}"
+const internals = "  checkLocalCredential, renewFromLocal,\n}"
 once(index, internals, "internal exports")
 index = index.replace(
   internals,
-  "  checkIdeCredential, renewFromIde, openSqlite,\n  importedExpiry, importedAccountCredential, importedAccountsIn, prepareImportedAccount, startImportPage,\n}",
+  "  checkLocalCredential, renewFromLocal,\n  importedExpiry, importedAccountCredential, importedAccountsIn, prepareImportedAccount, startImportPage,\n}",
 )
 
 write("index.mjs", index)
