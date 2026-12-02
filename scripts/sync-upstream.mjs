@@ -104,7 +104,7 @@ once(index, returnAnchor, "factory return")
 index = index.replace(returnAnchor, `${method.trimEnd()}\n\n${returnAnchor}`)
 
 // the hooks that serve it: magpie's import, and the method list
-const methodsStart = "      // The browser sign-in first, always; the CodeArts Agent's second, only"
+const methodsStart = "      // The methods in the order the host picks them by (see `methodsNow`)."
 once(index, methodsStart, "methods getter")
 const getterTail = "      },\n    },\n  }\n}"
 const stop = index.indexOf(getterTail, index.indexOf(methodsStart))
