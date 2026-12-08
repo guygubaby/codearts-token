@@ -10,7 +10,7 @@
 // own and are never synced.
 import { createHash } from "node:crypto"
 import { execFileSync } from "node:child_process"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -120,6 +120,18 @@ index = index.replace(
 )
 
 write("index.mjs", index)
+// every other upstream runtime file ships as-is (new ones appear as upstream
+// splits modules out); opencode.mjs is this fork's own, package.json is below
+const own = ["index.mjs", "opencode.mjs", "package.json"]
+const synced = NAMES.filter((n) => !own.includes(n))
+const written = [...own, ...synced]
+const fresh = written.filter((n) => !existsSync(join(root, n))) // first sync of a new upstream file
+const rollback = () => {
+  const tracked = written.filter((n) => !fresh.includes(n))
+  if (tracked.length) git("restore", "--", ...tracked)
+  for (const n of fresh) if (existsSync(join(root, n))) unlinkSync(join(root, n))
+}
+for (const n of synced) write(n, up[n])
 write(
   "opencode.mjs",
   '// The package\'s OpenCode 1.x plugins, as OpenCode 1.x and magpie\'s host\n' +
@@ -133,7 +145,6 @@ write(
     "// account-file sign-in for CodeArts.\n" +
     'export { CodeArtsAuthPlugin } from "./index.mjs"\n',
 )
-write("opencode2.mjs", up["opencode2.mjs"])
 const pkg = JSON.parse(read("package.json").toString())
 pkg.version = upVersion
 write("package.json", `${JSON.stringify(pkg, null, 2)}\n`)
@@ -142,15 +153,18 @@ try {
   execFileSync("node", ["--check", "index.mjs"], { cwd: root, stdio: "inherit" })
   execFileSync("node", ["--test", "import.test.mjs"], { cwd: root, stdio: "inherit" })
 } catch (e) {
-  git("restore", "--", "index.mjs", "opencode.mjs", "opencode2.mjs", "package.json")
+  rollback()
   fail(`the synced plugin failed its tests; files restored (exit ${e.status ?? 1})`)
 }
 
 if (dry) {
   // byte-identical to what is committed means the anchors reproduce the fork
-  const changed = git("diff", "--name-only", "--", "index.mjs", "opencode.mjs", "opencode2.mjs", "package.json").trim()
-  git("restore", "--", "index.mjs", "opencode.mjs", "opencode2.mjs", "package.json")
-  console.log(`dry run: would sync to ${upVersion}${changed ? ` (differs: ${changed.replace(/\n/g, ", ")})` : " (identical to the committed files)"}`)
+  const changed = [
+    ...git("diff", "--name-only", "--", ...written).trim().split("\n").filter(Boolean),
+    ...fresh,
+  ].sort()
+  rollback()
+  console.log(`dry run: would sync to ${upVersion}${changed.length ? ` (differs: ${changed.join(", ")})` : " (identical to the committed files)"}`)
   process.exit(0)
 }
 
