@@ -1,11 +1,11 @@
 {
-  "version": "0.3.42",
+  "version": "0.3.45",
   "files": {
-    "client-profile.mjs": "e92b0ae6d78993d0addfe147a0c7b7a809d8574a2614440e3d2cc84a53d5b784",
-    "index.mjs": "d348a1036599b5e9beaaa42306ef12bf414d8c3428588e3640cee820ef7dc45e",
+    "client-profile.mjs": "b5a163fe4798ebac997bfdfd7b47070f1c55341822501fba60fa189bc82caa74",
+    "index.mjs": "b908146da1bfab7417a7eb8c089a32bf29082efa5eb97981da52129535d2c716",
     "opencode.mjs": "e44994599c1f6fdbc0e2898fb017195acc6630db0d4d2023ab15e8227b95563c",
     "opencode2.mjs": "e2cd50b76efa234e5176523ad191d222ad92ef98acbf7f7add7261f5d4794459",
-    "package.json": "30526bda8b3678438bd7931b8932e0b4f25e71363e072504cbffc2f52eb8b071"
+    "package.json": "1eb1b18bc31abbbaf0656d38c75213e52634b7d49f20e17749f46e7335ec0f72"
   },
-  "syncedAt": "2026-12-18T13:51:39.114Z"
+  "syncedAt": "2026-12-18T16:51:40.366Z"
 }

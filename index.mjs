@@ -1589,29 +1589,111 @@ function isNotMultimodal(codeOrText) {
  * `content_filter`, which magpie hands to the group's next member without
  * resting this account.
  *
- * It is asked once more first, with the same turn's ids (CONTENT_ASKS). Karono
- * (Discord, 2026-12-18, DeepSeek Harness on deepseek-v4.1-flash-1017) had
- * "写一个冒泡排序" and "写一个二叉树前序遍历" each refused on their first try and
- * answered when sent again, every turn. A retry keeps its turn's
- * `user-msg-id` and `x-ot-trace-id` (client-profile.mjs), so it reaches
- * CodeArts as the turn's second request; the check seems to judge a turn's
- * first one only (not measured on a real account). A request it refuses twice
- * goes to magpie as above.
+ * It is never sent again, and the refused turn is forgotten: a later request
+ * with the same history (the user's retry, DeepSeek Harness's) is a new turn,
+ * with its own `user-msg-id` and `x-ot-trace-id`, so CodeArts' content review
+ * judges it again. Under the refused turn's ids it went through unjudged
+ * (Karono, Discord 2026-12-18, the alternation 0.3.41's resend leaned on), and
+ * a refusal is the vendor's call, never something to get past.
  */
 const CONTENT_REFUSED = /InferHub\.ModelArts\.81011\b/
-// How many times a request the content check refused is sent: once more.
-const CONTENT_ASKS = 2
 
 function isContentRefused(codeOrText) {
   return CONTENT_REFUSED.test(String(codeOrText ?? ""))
 }
 
-function contentRefusedResponse(code, text) {
+/** The error magpie's policyRefusal reads as the safety filter refusing. */
+function contentRefusedError(code, text) {
   const said = firstOf(errorMessageOf(text), "CodeArts refused the request's content")
-  return new Response(
-    JSON.stringify({ error: { message: `${said} (${code || "InferHub.ModelArts.81011.403"})`, type: "content_filter", code: "content_filter" } }),
-    { status: 400, headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" } },
-  )
+  return { error: { message: `${said} (${code || "InferHub.ModelArts.81011.403"})`, type: "content_filter", code: "content_filter" } }
+}
+
+function contentRefusedResponse(code, text) {
+  return new Response(JSON.stringify(contentRefusedError(code, text)), {
+    status: 400,
+    headers: { "content-type": "application/json", "X-Magpie-Sign-In": "kept" },
+  })
+}
+
+/**
+ * The 81011 code of one line of a stream when the line is CodeArts' content
+ * refusal (`data: {"error_code":"InferHub.ModelArts.81011.403",…}`), else "".
+ * Only an error event counts: an answer chunk quoting the code is an answer.
+ */
+function refusedLineCode(line) {
+  if (!line.includes("81011")) return ""
+  const t = line.trim()
+  const ev = safeJson(t.startsWith("data:") ? t.slice(5).trim() : t)
+  if (!ev || typeof ev !== "object" || Array.isArray(ev.choices)) return ""
+  const code = errorCodeOf(JSON.stringify(ev))
+  return isContentRefused(code) ? code : ""
+}
+
+/**
+ * A handed-over stream, watched to its end for CodeArts' content refusal
+ * (plugins#1868). The head peek hands a stream over once reasoning shows,
+ * and CodeArts may refuse after that: its raw 81011 event then reached the
+ * caller as it came, a 200 magpie couldn't tell from an answer (Chat) or an
+ * empty reply it asked CodeArts again for (Anthropic, Responses). Here the
+ * event goes out as the same content_filter error the head path answers with,
+ * as the stream's last event, and the stream ends; `onRefused` forgets the
+ * turn. Whole lines pass as they came; a line's unfinished end waits for its
+ * newline.
+ */
+function watchContentRefusal(stream, onRefused) {
+  const reader = stream.getReader()
+  const enc = new TextEncoder()
+  const dec = new TextDecoder()
+  let pending = ""
+  let over = false
+  // the lines up to a refusal, then its error event; null when there is none
+  const refusal = (text) => {
+    const lines = text.split("\n")
+    for (let i = 0; i < lines.length; i += 1) {
+      const code = refusedLineCode(lines[i])
+      if (!code) continue
+      onRefused?.()
+      const before = lines.slice(0, i).join("\n")
+      return (before ? before + "\n" : "") + `data: ${JSON.stringify(contentRefusedError(code, lines[i]))}\n\n`
+    }
+    return null
+  }
+  return new ReadableStream({
+    async pull(controller) {
+      if (over) return
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) {
+          const rest = pending + dec.decode()
+          pending = ""
+          over = true
+          const said = rest ? refusal(rest) : null
+          const out = said ?? rest
+          if (out) controller.enqueue(enc.encode(out))
+          controller.close()
+          return
+        }
+        pending += dec.decode(value, { stream: true })
+        const cut = pending.lastIndexOf("\n")
+        if (cut < 0) continue
+        const whole = pending.slice(0, cut + 1)
+        pending = pending.slice(cut + 1)
+        const said = refusal(whole)
+        if (said !== null) {
+          over = true
+          controller.enqueue(enc.encode(said))
+          controller.close()
+          void reader.cancel().catch(() => {})
+          return
+        }
+        controller.enqueue(enc.encode(whole))
+        return
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
 }
 
 /** Does this event carry part of an answer (not only a role or a keepalive)? */
@@ -1758,7 +1840,7 @@ function completionFromChunks(events) {
 }
 
 /** Answer a caller that asked for JSON: read the whole stream, fold it. */
-async function foldAnswer(res, head, names = null) {
+async function foldAnswer(res, head, names = null, onRefused = null) {
   let text = head.text
   if (head.reader) {
     for (;;) {
@@ -1767,6 +1849,14 @@ async function foldAnswer(res, head, names = null) {
       text += head.decoder.decode(value, { stream: true })
     }
     text += head.decoder.decode()
+  }
+  // CodeArts' content refusal after reasoning began (plugins#1868): the
+  // refusal the head path answers with, not a reply of reasoning alone.
+  for (const line of text.split("\n")) {
+    const code = refusedLineCode(line)
+    if (!code) continue
+    onRefused?.()
+    return contentRefusedResponse(code, line)
   }
   const headers = streamHeaders(res.headers)
   headers.set("content-type", "application/json")
@@ -2188,7 +2278,6 @@ async function signedFetch(cred, input, init, context) {
     const started = clock()
     let renewed = false
     let claimTried = false
-    let contentAsks = 1
     let queueDeadline = 0
     for (let attempt = 0; ; attempt += 1) {
       const res = await send()
@@ -2213,9 +2302,10 @@ async function signedFetch(cred, input, init, context) {
       if (res.ok) {
         const head = await peekAnswer(res)
         if (!head.code) {
-          if (chat.fold) return await foldAnswer(res, head, chat.names)
+          const refused = () => turn && context.turns.forget(turn)
+          if (chat.fold) return await foldAnswer(res, head, chat.names, refused)
           handedOver = true
-          const stream = restoreToolNamesInStream(replayBody(head, release), chat.names)
+          const stream = restoreToolNamesInStream(watchContentRefusal(replayBody(head, release), refused), chat.names)
           return new Response(stream, { status: res.status, statusText: res.statusText, headers: streamHeaders(res.headers) })
         }
         text = head.text
@@ -2229,11 +2319,7 @@ async function signedFetch(cred, input, init, context) {
       if (isOverInferHubLimit(body.length, code || text)) return bodyTooLargeResponse(body.length, code, 10)
       // before the 401/403 rules: a content refusal is never the sign-in
       if (isContentRefused(code || text)) {
-        // sent again at once, as the same turn: what the user's own retry did
-        if (contentAsks < CONTENT_ASKS) {
-          contentAsks += 1
-          continue
-        }
+        if (turn) context.turns.forget(turn)
         return contentRefusedResponse(code, text)
       }
       if (res.status === 401 || isStaleCredential(text)) {
@@ -4758,7 +4844,7 @@ export const _internal = {
   toBytes, isBenefitModel, prepareChatBody, signedFetch, signedGet,
   TOOL_NAME_LIMIT, cutToolName, shortenToolNames, restoreToolNames, restoreToolNamesInStream,
   parseSseEvents, errorCodeOf, errorMessageOf, isStaleCredential, isRateLimitCode, embeddedErrorStatus, isNotMultimodal, classifyHead,
-  peekAnswer, completionFromChunks, createConcurrencyGate, delay, retryDelayMs,
+  peekAnswer, watchContentRefusal, refusedLineCode, completionFromChunks, createConcurrencyGate, delay, retryDelayMs,
   isRegularModel, queueInfoOf, waitInQueue, TRACE_QUEUE_URL, SESSION_HEADER,
   snapRequest, dailyCheckin,
   parseModelInfo, extractArray, fetchRemoteModels, creditWindow, benefitWindow, usageFromStatistics,
@@ -5057,7 +5143,15 @@ async function officeAceSigned(cred, urlStr, method = "GET", body, fetcher = fet
       ...(body === undefined ? {} : { body }),
       signal: AbortSignal.timeout(OA_TOKEN_TIMEOUT_MS),
     })
-    const text = await res.text().catch(() => "")
+    let text
+    try {
+      text = await res.text()
+    } catch (e) {
+      // a body that could not be read is not an empty one: the check-in
+      // would otherwise say only "HTTP n" (plugins#2342)
+      const why = e instanceof Error && e.message ? e.message : String(e)
+      return { ok: false, status: res.status, text: `响应读不出来：${why}` }
+    }
     return { ok: res.ok, status: res.status, text }
   } catch (e) {
     return { ok: false, status: 0, text: e instanceof Error ? e.message : String(e) }
