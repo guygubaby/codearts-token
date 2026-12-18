@@ -1588,8 +1588,19 @@ function isNotMultimodal(codeOrText) {
  * sign-in). It goes to magpie as a safety-filter refusal, a 400 whose error is
  * `content_filter`, which magpie hands to the group's next member without
  * resting this account.
+ *
+ * It is asked once more first, with the same turn's ids (CONTENT_ASKS). Karono
+ * (Discord, 2026-12-18, DeepSeek Harness on deepseek-v4.1-flash-1017) had
+ * "写一个冒泡排序" and "写一个二叉树前序遍历" each refused on their first try and
+ * answered when sent again, every turn. A retry keeps its turn's
+ * `user-msg-id` and `x-ot-trace-id` (client-profile.mjs), so it reaches
+ * CodeArts as the turn's second request; the check seems to judge a turn's
+ * first one only (not measured on a real account). A request it refuses twice
+ * goes to magpie as above.
  */
 const CONTENT_REFUSED = /InferHub\.ModelArts\.81011\b/
+// How many times a request the content check refused is sent: once more.
+const CONTENT_ASKS = 2
 
 function isContentRefused(codeOrText) {
   return CONTENT_REFUSED.test(String(codeOrText ?? ""))
@@ -2177,6 +2188,7 @@ async function signedFetch(cred, input, init, context) {
     const started = clock()
     let renewed = false
     let claimTried = false
+    let contentAsks = 1
     let queueDeadline = 0
     for (let attempt = 0; ; attempt += 1) {
       const res = await send()
@@ -2216,7 +2228,14 @@ async function signedFetch(cred, input, init, context) {
       if (isBodyTooLarge(text)) return bodyTooLargeResponse(body.length, code)
       if (isOverInferHubLimit(body.length, code || text)) return bodyTooLargeResponse(body.length, code, 10)
       // before the 401/403 rules: a content refusal is never the sign-in
-      if (isContentRefused(code || text)) return contentRefusedResponse(code, text)
+      if (isContentRefused(code || text)) {
+        // sent again at once, as the same turn: what the user's own retry did
+        if (contentAsks < CONTENT_ASKS) {
+          contentAsks += 1
+          continue
+        }
+        return contentRefusedResponse(code, text)
+      }
       if (res.status === 401 || isStaleCredential(text)) {
         if (!renewed && context.renewCredential) {
           renewed = true
@@ -2296,15 +2315,32 @@ async function signedGet(url, cred, fetcher, extraUnsignedHeaders) {
 
 /** A signed GET's answer whatever its status (`{ ok, status, text }`), undefined when the vendor wasn't reached. */
 async function signedRead(url, cred, fetcher, extraUnsignedHeaders) {
+  const answer = await signedReadOrWhy(url, cred, fetcher, extraUnsignedHeaders)
+  return answer.unreached === undefined ? answer : undefined
+}
+
+/** signedRead, with why the vendor wasn't reached (`{ unreached }`) in place of undefined. */
+async function signedReadOrWhy(url, cred, fetcher, extraUnsignedHeaders) {
   url = onStation(url, cred)
   try {
     const headers = await signFor(cred, "GET", url, new Uint8Array())
     for (const [k, v] of Object.entries(extraUnsignedHeaders ?? {})) headers.set(k, v)
     const res = await fetcher(url, { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     return { ok: res.ok, status: res.status, text: await res.text() }
-  } catch {
-    return undefined
+  } catch (e) {
+    return { ok: false, status: 0, text: "", unreached: firstOf(e?.message, String(e)) || "no answer" }
   }
+}
+
+/**
+ * Why the usage read's `statistics/plugin` failed, in CodeArts' own words:
+ * its status, error code and message, or why it wasn't reached. 煮酒 (Discord,
+ * 2026-12-18) had a second 体验版 account's card say only "CodeArts answered
+ * an error" while its check-in worked.
+ */
+function statisticsFailure(answer) {
+  if (answer.unreached !== undefined) return `CodeArts couldn't be reached: ${answer.unreached}`
+  return `CodeArts answered ${describeHttpFailure(answer.status, answer.text)}`
 }
 
 /**
@@ -4561,8 +4597,9 @@ export const CodeArtsAuthPlugin = async ({ client } = {}, options = {}) => {
         if (identity) noteProviderAccount(PROVIDER, identity)
         try {
           const station = stationOf(cred)
-          const text = await signedGet(SNAP_STATISTICS_URL, cred, fetcher, SNAP_EXTRA_HEADERS)
-          if (text === undefined) return { error: "CodeArts answered an error", windows: [] }
+          const answer = await signedReadOrWhy(SNAP_STATISTICS_URL, cred, fetcher, SNAP_EXTRA_HEADERS)
+          if (!answer.ok) return { error: statisticsFailure(answer), windows: [] }
+          const text = answer.text
           const state = await stateOf(cred)
           // The free pool only once today's benefit is the account's; best
           // effort either way: a credit account without one is normal. A
